@@ -1,0 +1,30 @@
+{
+  "type": "record",
+  "name": "WarehouseEvent",
+  "namespace": "smartwarehouse",
+  "fields": [
+    {"name": "event_id", "type": "string"},
+    {"name": "event_type", "type": {
+      "type": "enum",
+      "name": "EventType",
+      "symbols": ["PRODUCT_RECEIVED", "PRODUCT_SHIPPED", "PRODUCT_MOVED", "PRODUCT_RESERVED", "PRODUCT_RELEASED", "INVENTORY_COUNTED", "ORDER_CREATED", "ORDER_COMPLETED"]
+    }},
+    {"name": "timestamp_us", "type": "long"},
+    {"name": "product_id", "type": ["null", "string"], "default": null},
+    {"name": "zone_id", "type": ["null", "string"], "default": null},
+    {"name": "from_zone_id", "type": ["null", "string"], "default": null},
+    {"name": "to_zone_id", "type": ["null", "string"], "default": null},
+    {"name": "quantity", "type": ["null", "int"], "default": null},
+    {"name": "counted_quantity", "type": ["null", "int"], "default": null},
+    {"name": "order_id", "type": ["null", "string"], "default": null},
+    {"name": "items", "type": ["null", {"type": "array", "items": {
+      "type": "record",
+      "name": "OrderLine",
+      "fields": [
+        {"name": "product_id", "type": "string"},
+        {"name": "zone_id", "type": "string"},
+        {"name": "quantity", "type": "int"}
+      ]
+    }}], "default": null}
+  ]
+}

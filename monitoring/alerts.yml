@@ -1,0 +1,17 @@
+groups:
+  - name: warehouse
+    rules:
+      - alert: WarehouseConsumerLagHigh
+        expr: consumer_lag{job="warehouse-lag"} > 5
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 5 uncommitted warehouse events in partition {{ $labels.partition }}"
+      - alert: WarehouseConsumerUnavailable
+        expr: up{job="warehouse-consumer"} == 0 or warehouse_consumer_ready{job="warehouse-consumer"} == 0
+        for: 10s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Warehouse consumer or one of its dependencies is unavailable"

@@ -1,0 +1,4 @@
+cassandra-driver==3.30.1
+confluent-kafka==2.11.1
+fastavro==1.12.0
+prometheus-client==0.22.1

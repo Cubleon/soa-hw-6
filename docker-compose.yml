@@ -1,0 +1,200 @@
+name: smart-warehouse
+
+x-cassandra-env: &cassandra-env
+  CASSANDRA_CLUSTER_NAME: Smart Warehouse
+  CASSANDRA_SEEDS: cassandra-1
+  CASSANDRA_DC: warehouse_dc
+  CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+  CASSANDRA_NUM_TOKENS: 16
+  MAX_HEAP_SIZE: 768M
+  HEAP_NEWSIZE: 192M
+
+x-cassandra: &cassandra
+  image: cassandra:4.1.12
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "cqlsh", "-e", "SELECT release_version FROM system.local"]
+    interval: 8s
+    timeout: 8s
+    start_period: 80s
+    retries: 16
+
+x-app: &app
+  build: .
+  image: smart-warehouse-app:hw6
+
+x-app-env: &app-env
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  SCHEMA_REGISTRY_URL: http://schema-registry:8081
+  CASSANDRA_HOSTS: cassandra-1,cassandra-2,cassandra-3
+  WAREHOUSE_ZONE_CAPACITY: "${WAREHOUSE_ZONE_CAPACITY:-1000000}"
+
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.9.2
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_HEAP_OPTS: "-Xms256M -Xmx512M"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "cub", "kafka-ready", "-b", "localhost:9092", "1", "6"]
+      interval: 6s
+      timeout: 10s
+      start_period: 25s
+      retries: 15
+
+  schema-registry:
+    image: ghcr.io/aiven-open/karapace:6.2.4
+    command: ["python3", "-m", "karapace"]
+    restart: unless-stopped
+    depends_on:
+      kafka: {condition: service_healthy}
+    environment:
+      KARAPACE_KARAPACE_REGISTRY: "true"
+      KARAPACE_KARAPACE_REST: "false"
+      KARAPACE_HOST: 0.0.0.0
+      KARAPACE_PORT: 8081
+      KARAPACE_ADVERTISED_HOSTNAME: schema-registry
+      KARAPACE_BOOTSTRAP_URI: kafka:9092
+      KARAPACE_REPLICATION_FACTOR: 1
+    ports:
+      - "127.0.0.1:${SCHEMA_REGISTRY_PORT:-8086}:8081"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8081/subjects', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 15s
+      retries: 20
+
+  cassandra-1:
+    <<: *cassandra
+    container_name: cassandra-1
+    environment:
+      <<: *cassandra-env
+      CASSANDRA_RACK: rack1
+    networks:
+      default: {ipv4_address: 172.30.66.11}
+    volumes:
+      - cassandra-1-data:/var/lib/cassandra
+
+  cassandra-2:
+    <<: *cassandra
+    container_name: cassandra-2
+    depends_on:
+      cassandra-1: {condition: service_healthy}
+    environment:
+      <<: *cassandra-env
+      CASSANDRA_RACK: rack2
+    networks:
+      default: {ipv4_address: 172.30.66.12}
+    volumes:
+      - cassandra-2-data:/var/lib/cassandra
+
+  cassandra-3:
+    <<: *cassandra
+    container_name: cassandra-3
+    depends_on:
+      cassandra-2: {condition: service_healthy}
+    environment:
+      <<: *cassandra-env
+      CASSANDRA_RACK: rack3
+    networks:
+      default: {ipv4_address: 172.30.66.13}
+    volumes:
+      - cassandra-3-data:/var/lib/cassandra
+
+  bootstrap:
+    <<: *app
+    command: ["python", "-m", "app.bootstrap"]
+    environment: *app-env
+    depends_on:
+      schema-registry: {condition: service_healthy}
+      cassandra-3: {condition: service_healthy}
+
+  wms:
+    <<: *app
+    command: ["python", "-m", "app.wms"]
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    ports:
+      - "127.0.0.1:${WMS_PORT:-8080}:8080"
+
+  consumer:
+    <<: *app
+    command: ["python", "-m", "app.consumer"]
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    ports:
+      - "127.0.0.1:${CONSUMER_PORT:-8001}:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8001/health', timeout=6)"]
+      interval: 8s
+      timeout: 7s
+      retries: 4
+
+  lag-exporter:
+    <<: *app
+    command: ["python", "-m", "app.monitoring"]
+    restart: unless-stopped
+    environment: *app-env
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    ports:
+      - "127.0.0.1:${LAG_EXPORTER_PORT:-8003}:8003"
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: grafana/grafana:11.6.11
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: warehouse
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.66.0/24
+
+volumes:
+  kafka-data:
+  cassandra-1-data:
+  cassandra-2-data:
+  cassandra-3-data:
+  prometheus-data:
+  grafana-data:
